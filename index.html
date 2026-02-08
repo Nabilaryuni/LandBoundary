@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Land Boundary Survey</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<!-- Leaflet -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<!-- SHP Export -->
+<script src="https://cdn.jsdelivr.net/npm/shp-write@latest/shpwrite.js"></script>
+
+<style>
+body{
+  margin:0;
+  font-family:Poppins,system-ui;
+  background:linear-gradient(180deg,#400000,#660000);
+  display:flex;
+  justify-content:center;
+  padding:20px 12px;
+}
+.app{
+  width:100%;
+  max-width:420px;
+  background:linear-gradient(180deg,#8c0000,#660000);
+  border-radius:28px;
+  padding:22px 18px;
+  box-shadow:0 30px 60px rgba(0,0,0,.45);
+}
+.header{text-align:center;margin-bottom:16px}
+.logo img{width:120px;margin-bottom:8px}
+h1{margin:0;color:#fff;font-size:28px}
+small{color:#ffdede;font-size:13px}
+
+.section{
+  background:linear-gradient(180deg,#b30000,#8c0000);
+  border-radius:18px;
+  padding:14px;
+  margin-bottom:14px;
+}
+.section h3{
+  margin:0 0 10px;
+  font-size:14px;
+  color:#ffecec;
+}
+
+label{font-size:12px;color:#ffdede;font-weight:700}
+select,input{
+  width:100%;
+  padding:14px;
+  border-radius:14px;
+  border:none;
+  margin-bottom:10px;
+  font-size:14px;
+}
+
+.status-row{
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  color:#fff;
+  font-weight:700;
+}
+.badge{
+  padding:6px 14px;
+  border-radius:20px;
+  background:#f00000;
+  font-size:12px;
+}
+
+#map{
+  height:240px;
+  border-radius:16px;
+}
+
+button{
+  width:100%;
+  padding:16px;
+  border-radius:18px;
+  border:none;
+  font-size:16px;
+  font-weight:800;
+  background:#f00000;
+  color:#fff;
+  box-shadow:0 6px 0 #b30000;
+}
+button:active{
+  transform:translateY(2px);
+  box-shadow:0 3px 0 #b30000;
+}
+
+.qgis-label{
+  background:transparent;
+  border:none;
+  color:#ffdede;
+  font-weight:800;
+  font-size:12px;
+  text-shadow:0 0 4px #400000;
+}
+
+.note{text-align:center;font-size:11px;color:#ffdede;margin-top:6px}
+</style>
+</head>
+
+<body>
+<div class="app">
+
+<!-- HEADER -->
+<div class="header">
+  <div class="logo"><img src="leica.png"></div>
+  <h1>LAND BOUNDARY</h1>
+  <h1>SURVEY</h1>
+  <small>Geo-Enabled Data Collection</small>
+</div>
+
+<!-- GNSS -->
+<div class="section">
+  <h3>GNSS Status</h3>
+  <div class="status-row">
+    <div id="gnssStatus">❌ No FIX (Demo Mode)</div>
+    <div class="badge" id="accBadge">-- m</div>
+  </div>
+</div>
+
+<!-- OPTIONS -->
+<div class="section">
+  <h3>Survey Type</h3>
+  <select id="geomType">
+    <option value="point">Point</option>
+    <option value="line">Line</option>
+    <option value="area">Area</option>
+  </select>
+
+  <h3>Coordinate System</h3>
+  <select id="coordSys">
+    <option value="ll">WGS 84 (Lat / Lon)</option>
+    <option value="utm">UTM</option>
+  </select>
+
+  <label>Coordinate Output</label>
+  <input id="coordOut" readonly>
+</div>
+
+<!-- MAP -->
+<div class="section">
+  <h3>Boundary Map</h3>
+  <div id="map"></div>
+</div>
+
+<button onclick="addPoint()">➕ Add Point</button>
+<button onclick="exportCSV()">📄 Export CSV</button>
+<button onclick="exportSHP()">📦 Export SHP</button>
+
+<div class="note">All captured points remain visible on map</div>
+
+</div>
+
+<script>
+/* MAP */
+const map=L.map("map").setView([-7.8,110.37],18);
+L.tileLayer(
+  "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
+  {maxZoom:20}
+).addTo(map);
+
+/* LAYERS */
+const pointsLayer = L.layerGroup().addTo(map);
+let shapeLayer = null;
+
+/* DATA */
+let points=[];
+let lastPos=null;
+let lastAcc=null;
+
+/* GNSS */
+navigator.geolocation.watchPosition(
+  p=>{
+    lastPos=[p.coords.latitude,p.coords.longitude];
+    lastAcc=p.coords.accuracy;
+    updateStatus(lastAcc);
+    updateCoordOutput(lastPos);
+  },
+  ()=>updateStatus(null),
+  {enableHighAccuracy:true}
+);
+
+function updateStatus(acc){
+  if(acc==null){
+    gnssStatus.textContent="❌ No FIX (Demo Mode)";
+    accBadge.textContent="-- m";
+  }else{
+    accBadge.textContent=`± ${acc.toFixed(1)} m`;
+    gnssStatus.textContent=
+      acc<=2?"✅ FIX":acc<=8?"⚠️ Float":"❌ No FIX";
+  }
+}
+
+/* ADD POINT (POINTS NEVER DISAPPEAR) */
+function addPoint(){
+  let lat,lon;
+  if(lastPos){
+    [lat,lon]=lastPos;
+  }else{
+    const c=map.getCenter();
+    lat=c.lat; lon=c.lng;
+  }
+
+  const id=points.length+1;
+  const p={id,lat,lon,photo:null};
+  points.push(p);
+
+  const dot=L.circleMarker([lat,lon],{
+    radius:5,
+    color:"#f00000",
+    fillColor:"#ffdede",
+    fillOpacity:1,
+    weight:2
+  }).addTo(pointsLayer);
+
+  dot.bindTooltip(String(id),{
+    permanent:true,
+    direction:"right",
+    className:"qgis-label"
+  });
+
+  redrawShape();
+  updateCoordOutput([lat,lon]);
+}
+
+/* REDRAW LINE / AREA ONLY */
+function redrawShape(){
+  if(shapeLayer){
+    map.removeLayer(shapeLayer);
+    shapeLayer=null;
+  }
+
+  if(geomType.value==="line" && points.length>=2){
+    shapeLayer=L.polyline(points.map(p=>[p.lat,p.lon]),{
+      color:"#f00000",weight:3
+    }).addTo(map);
+  }
+
+  if(geomType.value==="area" && points.length>=3){
+    shapeLayer=L.polygon(points.map(p=>[p.lat,p.lon]),{
+      color:"#f00000",fillOpacity:0.2
+    }).addTo(map);
+  }
+}
+
+/* COORD OUTPUT */
+function updateCoordOutput([lat,lon]){
+  if(coordSys.value==="ll"){
+    coordOut.value=`Lat ${lat.toFixed(6)}, Lon ${lon.toFixed(6)}`;
+  }else{
+    const u=toUTM(lat,lon);
+    coordOut.value=`E ${u.e} N ${u.n} Zone ${u.zone}`;
+  }
+}
+
+/* EXPORT CSV */
+function exportCSV(){
+  let rows=["id,lat,lon"];
+  points.forEach(p=>{
+    rows.push(`${p.id},${p.lat},${p.lon}`);
+  });
+  download(new Blob([rows.join("\n")],{type:"text/csv"}),"survey_points.csv");
+}
+
+/* EXPORT SHP */
+function exportSHP(){
+  let geom;
+  if(geomType.value==="point"){
+    geom={type:"MultiPoint",coordinates:points.map(p=>[p.lon,p.lat])};
+  }
+  if(geomType.value==="line"){
+    geom={type:"LineString",coordinates:points.map(p=>[p.lon,p.lat])};
+  }
+  if(geomType.value==="area"){
+    geom={type:"Polygon",coordinates:[[...points.map(p=>[p.lon,p.lat]),[points[0].lon,points[0].lat]]]};
+  }
+
+  shpwrite.download({
+    type:"FeatureCollection",
+    features:[{
+      type:"Feature",
+      properties:{count:points.length},
+      geometry:geom
+    }]
+  });
+}
+
+function download(blob,name){
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(blob);
+  a.download=name;
+  a.click();
+}
+
+/* SIMPLE UTM */
+function toUTM(lat,lon){
+  const zone=Math.floor((lon+180)/6)+1;
+  const a=6378137,k0=0.9996;
+  const φ=lat*Math.PI/180;
+  const λ=lon*Math.PI/180;
+  const λ0=((zone-1)*6-180+3)*Math.PI/180;
+  const e=0.081819191;
+  const N=a/Math.sqrt(1-e*e*Math.sin(φ)**2);
+  const A=Math.cos(φ)*(λ-λ0);
+  const M=a*((1-e*e/4)*φ);
+  return{
+    e:(k0*N*A+500000).toFixed(2),
+    n:(k0*M).toFixed(2),
+    zone:`${zone}${lat<0?"S":"N"}`
+  };
+}
+</script>
+
+</body>
+</html>
